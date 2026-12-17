@@ -283,45 +283,6 @@ test('collector treats BR and block containers as boundaries but keeps inline-bl
   assert.equal(internals.findInIndex(index, 'fourfive').length, 1)
 })
 
-test('current-match locator keeps non-empty line rectangles and falls back to the bounding rect', () => {
-  const lines = internals.getRangeViewportRects({
-    getClientRects() {
-      return [
-        { left: 10, top: 20, width: 30, height: 0 },
-        { left: 10, top: 40, width: 32, height: 16 },
-        { left: 10, top: 58, width: 18, height: 16 },
-      ]
-    },
-    getBoundingClientRect() {
-      return { left: 0, top: 0, width: 0, height: 0 }
-    },
-  })
-  assert.deepEqual(plain(lines), [
-    { left: 10, top: 40, width: 32, height: 16 },
-    { left: 10, top: 58, width: 18, height: 16 },
-  ])
-  const fallback = internals.getRangeViewportRects({
-    getClientRects() {
-      return []
-    },
-    getBoundingClientRect() {
-      return { left: 5, top: 6, width: 20, height: 10 }
-    },
-  })
-  assert.deepEqual(plain(fallback), [{ left: 5, top: 6, width: 20, height: 10 }])
-  assert.equal(
-    internals.getRangeViewportRects({
-      getClientRects() {
-        return []
-      },
-      getBoundingClientRect() {
-        return { left: 0, top: 0, width: 0, height: 0 }
-      },
-    }).length,
-    0,
-  )
-})
-
 test('custom highlight registry names are stable and private', () => {
   assert.deepEqual(plain(internals.highlightNames), {
     all: 'dsh-page-find-match',
@@ -329,4 +290,16 @@ test('custom highlight registry names are stable and private', () => {
   })
   assert.match(internals.blockedTarget, /\.cm-editor/)
   assert.match(internals.blockedTarget, /\.xterm/)
+})
+
+test('the current match uses its own highlight set, separate from every other match', () => {
+  const ranges = [{ id: 'first' }, { id: 'fifth' }, { id: 'last' }]
+  const current = internals.partitionHighlights(ranges, 1)
+  assert.deepEqual(Array.from(current.others, (range) => range.id), ['first', 'last'])
+  assert.equal(current.active, ranges[1])
+  assert.equal(Array.from(current.others).includes(current.active), false)
+
+  const none = internals.partitionHighlights(ranges, -1)
+  assert.deepEqual(Array.from(none.others, (range) => range.id), ['first', 'fifth', 'last'])
+  assert.equal(none.active, null)
 })
