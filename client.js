@@ -620,18 +620,19 @@ window.__ModuleLoader__.load({
       if (active && (active.tagName === 'TEXTAREA' || active.tagName === 'INPUT')) {
         const type = String(active.getAttribute('type') || 'text').toLowerCase()
         const textual = active.tagName === 'TEXTAREA' || type === 'text' || type === 'search' || type === 'url' || type === 'tel' || type === 'email'
-        if (
-          textual &&
-          typeof active.selectionStart === 'number' &&
-          typeof active.selectionEnd === 'number' &&
-          active.selectionEnd > active.selectionStart
-        ) {
-          try {
+        try {
+          if (
+            textual &&
+            typeof active.selectionStart === 'number' &&
+            typeof active.selectionEnd === 'number' &&
+            active.selectionEnd > active.selectionStart
+          ) {
             return cleanSelectionText(active.value.slice(active.selectionStart, active.selectionEnd))
-          } catch (error) {
-            /* Fall through to the document selection for exotic input implementations. */
           }
+        } catch (error) {
+          return ''
         }
+        return ''
       }
       if (typeof window === 'undefined' || typeof window.getSelection !== 'function') return ''
       try {
@@ -841,22 +842,35 @@ window.__ModuleLoader__.load({
       }
 
       function openFind() {
+        const active = document.activeElement
         if (!openRef.current) {
           const selectedText = readSelectedText()
           if (selectedText) {
             queryRef.current = selectedText
+            composingRef.current = false
             setQuery(selectedText)
           }
-          const active = document.activeElement
           previousFocusRef.current = active && !isInsideFindUi(active) ? active : null
           openRef.current = true
           // Resolve the initial count before the bar mounts, so the very first
           // painted frame already shows the real result instead of a 0/0 flash.
           searchNow(false, true)
           setOpen(true)
-        } else {
-          setFocusTick((value) => value + 1)
+          return
         }
+        // While the bar is already open, a fresh page selection replaces the
+        // current query. With focus still in the find bar, Ctrl+F keeps the
+        // familiar select-current-query behavior instead.
+        if (!isInsideFindUi(active)) {
+          const selectedText = readSelectedText()
+          if (selectedText) {
+            queryRef.current = selectedText
+            composingRef.current = false
+            setQuery(selectedText)
+            searchNow(false, true)
+          }
+        }
+        setFocusTick((value) => value + 1)
       }
 
       function closeFind() {

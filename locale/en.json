@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Page find",
-    "description": "Press Ctrl+F (Cmd+F on macOS) to open a browser-style find bar over the current page; selected text is used as the query automatically. It highlights every rendered match, shows the current position, and moves between matches with Enter, Shift+Enter, F3, or Ctrl+G. Esc closes the bar and clears highlights. It adds no sidebar entry or panel. Only text currently rendered in the page DOM is searched; DSH's folded hidden-until-found rows are included and revealed when reached, while virtualized content that is not mounted, iframe documents, and Shadow DOM content are not included. Code editors and terminals keep their own Ctrl+F find while focused."
+    "description": "Press Ctrl+F (Cmd+F on macOS) to open a browser-style find bar over the current page; selected text is used as the query automatically, and selecting new text while the bar is open then pressing Ctrl+F replaces the query and searches again. It highlights every rendered match, shows the current position, and moves between matches with Enter, Shift+Enter, F3, or Ctrl+G. Esc closes the bar and clears highlights. It adds no sidebar entry or panel. Only text currently rendered in the page DOM is searched; DSH's folded hidden-until-found rows are included and revealed when reached, while virtualized content that is not mounted, iframe documents, and Shadow DOM content are not included. Code editors and terminals keep their own Ctrl+F find while focused."
   }
 }
