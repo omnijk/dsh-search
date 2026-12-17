@@ -368,13 +368,13 @@ window.__ModuleLoader__.load({
               clip === 'rect(1px, 1px, 1px, 1px)' ||
               clipPath === 'inset(50%)'
             ) return true
-            const width = Number.parseFloat(style.width)
-            const height = Number.parseFloat(style.height)
+            const width = /^-?\d+(?:\.\d+)?px$/i.test(String(style.width || '').trim()) ? Number.parseFloat(style.width) : NaN
+            const height = /^-?\d+(?:\.\d+)?px$/i.test(String(style.height || '').trim()) ? Number.parseFloat(style.height) : NaN
             const clipped = style.overflow === 'hidden' || style.overflowX === 'hidden' || style.overflowY === 'hidden'
             if (clipped && Number.isFinite(width) && Number.isFinite(height) && width <= 1 && height <= 1) return true
           }
         }
-        if (!untilFound && !insideUntilFound) {
+        if (!untilFound && !insideUntilFound && style.display !== 'contents') {
           if (style.contentVisibility === 'hidden') return true
           if (typeof el.checkVisibility === 'function') {
             try {
@@ -784,8 +784,19 @@ window.__ModuleLoader__.load({
           updateStatus(-1, 0)
           return
         }
-        const index = buildDocumentIndex(document.body)
-        const matches = findInIndex(index, rawQuery)
+        let index
+        let matches
+        try {
+          index = buildDocumentIndex(document.body)
+          matches = findInIndex(index, rawQuery)
+        } catch (error) {
+          console.error('[dsh-search] Search failed', error)
+          rangesRef.current = []
+          currentRef.current = -1
+          clearCustomHighlights()
+          updateStatus(-1, 0)
+          return
+        }
         const ranges = createDomRanges(matches, document)
         rangesRef.current = ranges
         let next = -1

@@ -150,6 +150,8 @@ function fakeElement(tag, options = {}) {
       return this.hasAttribute(name) ? this._attrs[name] : null
     },
     checkVisibility() {
+      // Chromium reports no box for display:contents, even though its children render.
+      if (this._style.display === 'contents') return false
       return this._visible
     },
   }
@@ -240,6 +242,27 @@ test('collector includes folded hidden=until-found content for browser-style fin
   const hiddenAncestors = internals.findSearchableHiddenAncestors({ startContainer: foldedText }, doc)
   assert.equal(hiddenAncestors.length, 1)
   assert.equal(hiddenAncestors[0], folded)
+})
+
+test('collector traverses display:contents slot wrappers whose own checkVisibility is false', () => {
+  const { attach } = fakeTree()
+  const slotWrapper = fakeElement('div', {
+    display: 'contents',
+    visible: false,
+    attrs: { 'data-slot': 'root' },
+    children: [
+      fakeElement('div', {
+        children: [
+          fakeElement('p', { children: [fakeText('Content inside a slot wrapper')] }),
+        ],
+      }),
+    ],
+  })
+  const root = attach(fakeElement('div', { children: [slotWrapper] }))
+  const index = internals.buildDocumentIndex(root)
+  assert.equal(slotWrapper.checkVisibility(), false)
+  assert.equal(index.text, 'content inside a slot wrapper')
+  assert.equal(internals.findInIndex(index, 'inside a slot wrapper').length, 1)
 })
 
 test('collector treats BR and block containers as boundaries but keeps inline-block contiguous', () => {
