@@ -252,9 +252,14 @@ window.__ModuleLoader__.load({
 
     // #region Search core
 
+    /** Collapse display whitespace so a DOM selection becomes a single-line query. */
+    function cleanSelectionText(value) {
+      return String(value === null || value === undefined ? '' : value).replace(/\s+/g, ' ').trim()
+    }
+
     /** Collapse display whitespace and fold case for a literal, case-insensitive search. */
     function normalizeQuery(value) {
-      return String(value === null || value === undefined ? '' : value).replace(/\s+/g, ' ').trim().toLowerCase()
+      return cleanSelectionText(value).toLowerCase()
     }
 
     /**
@@ -349,23 +354,40 @@ window.__ModuleLoader__.load({
       const doc = root.ownerDocument || document
       const view = doc.defaultView || window
 
-      function isHidden(el, style) {
-        if (el.hidden) return true
-        if (el.getAttribute('aria-hidden') === 'true') return true
+      function isHidden(el, style, untilFound, insideUntilFound) {
+        if (el.hidden && !untilFound) return true
         if (!style) return false
         if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse') return true
-        if (style.contentVisibility === 'hidden') return true
-        if (typeof el.checkVisibility === 'function') {
-          try {
-            if (!el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) return true
-          } catch (error) {
-            /* Older implementations ignore the options; the style checks above still apply. */
+        if (!untilFound) {
+          const position = style.position || ''
+          if (position === 'absolute' || position === 'fixed') {
+            const clip = String(style.clip || '').replace(/\s+/g, ' ')
+            const clipPath = String(style.clipPath || '').replace(/\s+/g, '')
+            if (
+              clip === 'rect(0px, 0px, 0px, 0px)' ||
+              clip === 'rect(1px, 1px, 1px, 1px)' ||
+              clipPath === 'inset(50%)'
+            ) return true
+            const width = Number.parseFloat(style.width)
+            const height = Number.parseFloat(style.height)
+            const clipped = style.overflow === 'hidden' || style.overflowX === 'hidden' || style.overflowY === 'hidden'
+            if (clipped && Number.isFinite(width) && Number.isFinite(height) && width <= 1 && height <= 1) return true
+          }
+        }
+        if (!untilFound && !insideUntilFound) {
+          if (style.contentVisibility === 'hidden') return true
+          if (typeof el.checkVisibility === 'function') {
+            try {
+              if (!el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) return true
+            } catch (error) {
+              /* Older implementations ignore the options; the style checks above still apply. */
+            }
           }
         }
         return false
       }
 
-      function visit(node) {
+      function visit(node, insideUntilFound) {
         if (node.nodeType === 3) {
           builder.appendText(node, node.nodeValue || '')
           return
@@ -374,8 +396,10 @@ window.__ModuleLoader__.load({
         const el = node
         const tag = typeof el.tagName === 'string' ? el.tagName.toUpperCase() : ''
         if (SKIP_TAGS.has(tag) || el.hasAttribute(UI_ATTR)) return
+        const hiddenValue = el.getAttribute('hidden')
+        const untilFound = typeof hiddenValue === 'string' && hiddenValue.toLowerCase() === 'until-found'
         const style = view.getComputedStyle(el)
-        if (isHidden(el, style)) return
+        if (isHidden(el, style, untilFound, insideUntilFound)) return
         if (tag === 'BR') {
           builder.addBoundary()
           return
@@ -383,11 +407,12 @@ window.__ModuleLoader__.load({
         const display = style && typeof style.display === 'string' ? style.display : ''
         const block = display !== '' && display !== 'contents' && display !== 'none' && !display.startsWith('inline')
         if (block) builder.addBoundary()
-        for (let child = el.firstChild; child !== null; child = child.nextSibling) visit(child)
+        const hiddenContext = insideUntilFound || untilFound
+        for (let child = el.firstChild; child !== null; child = child.nextSibling) visit(child, hiddenContext)
         if (block) builder.addBoundary()
       }
 
-      visit(root)
+      visit(root, false)
       return builder.finish()
     }
 
@@ -465,19 +490,66 @@ window.__ModuleLoader__.load({
       }
     }
 
+    /** Newer navigation supersedes any reveal-and-scroll retry still waiting on a frame. */
+    let scrollEpoch = 0
+
+    function findSearchableHiddenAncestors(range, doc) {
+      const start = range.startContainer
+      let element = start.nodeType === 1 ? start : start.parentElement
+      const hidden = []
+      while (element && element !== doc.documentElement) {
+        const value = typeof element.getAttribute === 'function' ? element.getAttribute('hidden') : null
+        if (typeof value === 'string' && value.toLowerCase() === 'until-found') hidden.push(element)
+        element = element.parentElement
+      }
+      return hidden
+    }
+
     /**
-     * Bring the current match into view without touching the DOM. Scroll containers
-     * (including the conversation scroller and code blocks) are adjusted first, then
-     * the viewport if the match is still outside it.
+     * Bring the current match into view. Matches inside DSH's folded
+     * `hidden="until-found"` rows first fire the same `beforematch` reveal used
+     * by browser find, then retry after React has made those rows visible.
+     * Scroll containers and finally the viewport are adjusted without editing
+     * any host DOM.
      */
-    function scrollRangeIntoView(range) {
+    function scrollRangeIntoView(range, allowReveal = true, epoch = -1) {
       if (!range || typeof window === 'undefined') return
       const doc = window.document
-      let rect = getRangeRect(range)
-      if (!rect) return
+      if (allowReveal) epoch = ++scrollEpoch
+      else if (epoch !== scrollEpoch) return
       const start = range.startContainer
       const startEl = start.nodeType === 1 ? start : start.parentElement
       if (!startEl) return
+
+      const hidden = findSearchableHiddenAncestors(range, doc)
+      if (hidden.length > 0) {
+        if (!allowReveal) return
+        try {
+          const scroller = startEl.closest('[data-conversation-scroll]')
+          if (scroller) scroller.dispatchEvent(new Event('beforematch'))
+        } catch (error) {
+          /* Older pages have no DSH scrollport; the folded element still reveals below. */
+        }
+        for (let i = hidden.length - 1; i >= 0; i -= 1) {
+          try {
+            hidden[i].dispatchEvent(new Event('beforematch'))
+          } catch (error) {
+            /* A detached row cannot be revealed; its retry will find no layout box. */
+          }
+        }
+        const retry = () => {
+          if (epoch === scrollEpoch) scrollRangeIntoView(range, false, epoch)
+        }
+        if (typeof requestAnimationFrame === 'function') {
+          requestAnimationFrame(() => requestAnimationFrame(retry))
+        }
+        setTimeout(retry, 80)
+        setTimeout(retry, 260)
+        return
+      }
+
+      let rect = getRangeRect(range)
+      if (!rect) return
 
       const scrollers = []
       let parent = startEl.parentElement
@@ -540,6 +612,36 @@ window.__ModuleLoader__.load({
     // #endregion
 
     // #region DOM and shortcut helpers
+
+    /** Text currently selected on the page, or in a non-password text field. */
+    function readSelectedText() {
+      if (typeof document === 'undefined') return ''
+      const active = document.activeElement
+      if (active && (active.tagName === 'TEXTAREA' || active.tagName === 'INPUT')) {
+        const type = String(active.getAttribute('type') || 'text').toLowerCase()
+        const textual = active.tagName === 'TEXTAREA' || type === 'text' || type === 'search' || type === 'url' || type === 'tel' || type === 'email'
+        if (
+          textual &&
+          typeof active.selectionStart === 'number' &&
+          typeof active.selectionEnd === 'number' &&
+          active.selectionEnd > active.selectionStart
+        ) {
+          try {
+            return cleanSelectionText(active.value.slice(active.selectionStart, active.selectionEnd))
+          } catch (error) {
+            /* Fall through to the document selection for exotic input implementations. */
+          }
+        }
+      }
+      if (typeof window === 'undefined' || typeof window.getSelection !== 'function') return ''
+      try {
+        const selection = window.getSelection()
+        if (!selection || selection.isCollapsed || selection.rangeCount === 0) return ''
+        return cleanSelectionText(selection.toString())
+      } catch (error) {
+        return ''
+      }
+    }
 
     function isInsideFindUi(node) {
       if (!node) return false
@@ -729,6 +831,11 @@ window.__ModuleLoader__.load({
 
       function openFind() {
         if (!openRef.current) {
+          const selectedText = readSelectedText()
+          if (selectedText) {
+            queryRef.current = selectedText
+            setQuery(selectedText)
+          }
           const active = document.activeElement
           previousFocusRef.current = active && !isInsideFindUi(active) ? active : null
           openRef.current = true
@@ -742,6 +849,7 @@ window.__ModuleLoader__.load({
         if (!openRef.current) return
         openRef.current = false
         setOpen(false)
+        scrollEpoch += 1
         clearTimeout(searchTimerRef.current)
         searchTimerRef.current = null
         clearTimeout(mutationTimerRef.current)
@@ -895,6 +1003,7 @@ window.__ModuleLoader__.load({
       useEffect(
         () => () => {
           openRef.current = false
+          scrollEpoch += 1
           clearTimeout(searchTimerRef.current)
           clearTimeout(mutationTimerRef.current)
           rangesRef.current = []
@@ -1078,11 +1187,13 @@ window.__ModuleLoader__.load({
       inject: ['slots', 'locale'],
       apply,
       _internals: {
+        cleanSelectionText,
         normalizeQuery,
         createIndexBuilder,
         findInIndex,
         hasHighlightSupport,
         buildDocumentIndex,
+        findSearchableHiddenAncestors,
         isRelevantMutation,
         highlightNames: { all: HIGHLIGHT_ALL, current: HIGHLIGHT_CURRENT },
         blockedTarget: BLOCKED_TARGET,

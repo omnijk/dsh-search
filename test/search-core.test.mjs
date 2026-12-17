@@ -48,6 +48,7 @@ test('normalizeQuery trims, collapses whitespace, and ignores case', () => {
   assert.equal(internals.normalizeQuery('在\u3000页面中  查找'), '在 页面中 查找')
   assert.equal(internals.normalizeQuery(null), '')
   assert.equal(internals.normalizeQuery('   '), '')
+  assert.equal(internals.cleanSelectionText('  Selected\n  text\there  '), 'Selected text here')
 })
 
 test('matches inline text across separate DOM text nodes', () => {
@@ -179,29 +180,66 @@ function fakeTree() {
   return { doc, attach }
 }
 
-test('collector skips hidden, aria-hidden, find UI, form and non-rendered tags', () => {
+test('collector skips hidden, screen-reader-only, find UI, form and non-rendered tags while keeping visible aria-hidden text', () => {
   const { doc, attach } = fakeTree()
   const root = attach(
     fakeElement('div', {
       children: [
         fakeElement('p', { children: [fakeText('Visible '), fakeElement('strong', { children: [fakeText('Git')] }), fakeElement('span', { children: [fakeText('Hub')] })] }),
         fakeElement('p', { display: 'none', children: [fakeText('HiddenByStyle')] }),
-        fakeElement('p', { attrs: { 'aria-hidden': 'true' }, children: [fakeText('HiddenByAria')] }),
+        fakeElement('p', { attrs: { 'aria-hidden': 'true' }, children: [fakeText('AriaOnly')] }),
         fakeElement('p', { visible: false, children: [fakeText('HiddenByCheck')] }),
         fakeElement('div', { attrs: { 'data-dsh-page-find': 'bar' }, children: [fakeText('FindBarText')] }),
         fakeElement('input', { children: [fakeText('InputText')] }),
         fakeElement('script', { children: [fakeText('ScriptText')] }),
+        fakeElement('span', { style: { position: 'absolute', width: '1px', height: '1px', overflow: 'hidden', clipPath: 'inset(50%)' }, children: [fakeText('ScreenReaderOnly')] }),
         fakeElement('p', { children: [fakeText('After')] }),
       ],
     }),
   )
   const index = internals.buildDocumentIndex(root)
-  assert.equal(index.text, 'visible github after')
+  assert.equal(index.text, 'visible github ariaonly after')
   assert.equal(internals.findInIndex(index, 'GITHUB').length, 1)
+  assert.equal(internals.findInIndex(index, 'AriaOnly').length, 1)
   assert.equal(internals.findInIndex(index, 'HiddenByStyle').length, 0)
   assert.equal(internals.findInIndex(index, 'FindBarText').length, 0)
   assert.equal(internals.findInIndex(index, 'ScriptText').length, 0)
+  assert.equal(internals.findInIndex(index, 'ScreenReaderOnly').length, 0)
   assert.equal(doc.defaultView.getComputedStyle(root).display, 'block')
+})
+
+test('collector includes folded hidden=until-found content for browser-style find', () => {
+  const { doc, attach } = fakeTree()
+  const foldedText = fakeText('Folded reasoning phrase')
+  const foldedInner = fakeElement('p', { children: [foldedText] })
+  const folded = fakeElement('div', {
+    attrs: { hidden: 'until-found' },
+    hidden: true,
+    visible: false,
+    display: 'block',
+    children: [foldedInner],
+  })
+  const ordinaryHidden = fakeElement('div', { hidden: true, attrs: { hidden: '' }, children: [fakeText('OrdinaryHidden')] })
+  const root = attach(
+    fakeElement('div', {
+      children: [
+        fakeElement('p', { children: [fakeText('Visible first')] }),
+        folded,
+        ordinaryHidden,
+        fakeElement('p', { children: [fakeText('Visible after')] }),
+      ],
+    }),
+  )
+  doc.documentElement = root
+  const index = internals.buildDocumentIndex(root)
+  assert.equal(index.text, 'visible first folded reasoning phrase visible after')
+  const found = internals.findInIndex(index, 'folded reasoning phrase')
+  assert.equal(found.length, 1)
+  assert.equal(found[0].startUnit.node, foldedText)
+  assert.equal(internals.findInIndex(index, 'OrdinaryHidden').length, 0)
+  const hiddenAncestors = internals.findSearchableHiddenAncestors({ startContainer: foldedText }, doc)
+  assert.equal(hiddenAncestors.length, 1)
+  assert.equal(hiddenAncestors[0], folded)
 })
 
 test('collector treats BR and block containers as boundaries but keeps inline-block contiguous', () => {
