@@ -839,6 +839,9 @@ window.__ModuleLoader__.load({
           const active = document.activeElement
           previousFocusRef.current = active && !isInsideFindUi(active) ? active : null
           openRef.current = true
+          // Resolve the initial count before the bar mounts, so the very first
+          // painted frame already shows the real result instead of a 0/0 flash.
+          searchNow(false, true)
           setOpen(true)
         } else {
           setFocusTick((value) => value + 1)
