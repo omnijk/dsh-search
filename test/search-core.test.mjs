@@ -283,6 +283,45 @@ test('collector treats BR and block containers as boundaries but keeps inline-bl
   assert.equal(internals.findInIndex(index, 'fourfive').length, 1)
 })
 
+test('current-match locator keeps non-empty line rectangles and falls back to the bounding rect', () => {
+  const lines = internals.getRangeViewportRects({
+    getClientRects() {
+      return [
+        { left: 10, top: 20, width: 30, height: 0 },
+        { left: 10, top: 40, width: 32, height: 16 },
+        { left: 10, top: 58, width: 18, height: 16 },
+      ]
+    },
+    getBoundingClientRect() {
+      return { left: 0, top: 0, width: 0, height: 0 }
+    },
+  })
+  assert.deepEqual(plain(lines), [
+    { left: 10, top: 40, width: 32, height: 16 },
+    { left: 10, top: 58, width: 18, height: 16 },
+  ])
+  const fallback = internals.getRangeViewportRects({
+    getClientRects() {
+      return []
+    },
+    getBoundingClientRect() {
+      return { left: 5, top: 6, width: 20, height: 10 }
+    },
+  })
+  assert.deepEqual(plain(fallback), [{ left: 5, top: 6, width: 20, height: 10 }])
+  assert.equal(
+    internals.getRangeViewportRects({
+      getClientRects() {
+        return []
+      },
+      getBoundingClientRect() {
+        return { left: 0, top: 0, width: 0, height: 0 }
+      },
+    }).length,
+    0,
+  )
+})
+
 test('custom highlight registry names are stable and private', () => {
   assert.deepEqual(plain(internals.highlightNames), {
     all: 'dsh-page-find-match',

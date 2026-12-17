@@ -230,12 +230,32 @@ window.__ModuleLoader__.load({
       '  white-space: nowrap;',
       '  border: 0;',
       '}',
+      '.dsh-page-find-locator-layer {',
+      '  position: fixed;',
+      '  inset: 0;',
+      '  z-index: 2147482000;',
+      '  pointer-events: none;',
+      '  user-select: none;',
+      '}',
+      '.dsh-page-find-locator {',
+      '  position: absolute;',
+      '  box-sizing: border-box;',
+      '  margin: 0;',
+      '  padding: 0;',
+      '  border: 2px solid var(--dsw-alias-state-warn-primary, #f5a623);',
+      '  border-radius: 4px;',
+      '  background: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #f5a623) 26%, transparent);',
+      '  box-shadow: 0 0 0 3px color-mix(in srgb, var(--dsw-alias-state-warn-primary, #f5a623) 24%, transparent);',
+      '  pointer-events: none;',
+      '  user-select: none;',
+      '}',
       '::highlight(dsh-page-find-match) {',
       '  background-color: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #f5a623) 38%, transparent);',
       '}',
       '::highlight(dsh-page-find-current) {',
-      '  background-color: var(--dsw-alias-brand-primary, #2563eb);',
-      '  color: var(--dsw-alias-bg-base, #fff);',
+      '  background-color: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #f5a623) 58%, transparent);',
+      '  text-decoration: underline;',
+      '  text-decoration-thickness: 2px;',
       '}',
       '@keyframes dsh-page-find-enter {',
       '  from { opacity: 0; transform: translateY(-6px) scale(.985); }',
@@ -463,6 +483,30 @@ window.__ModuleLoader__.load({
       } catch (error) {
         console.error('[dsh-search] Could not update the current match highlight', error)
       }
+    }
+
+    /** Per-line viewport boxes of a range, used for the visible current-match locator. */
+    function getRangeViewportRects(range) {
+      const result = []
+      if (!range) return result
+      try {
+        const rects = typeof range.getClientRects === 'function' ? range.getClientRects() : []
+        for (let i = 0; i < rects.length; i += 1) {
+          const rect = rects[i]
+          if (rect && rect.width > 0 && rect.height > 0) {
+            result.push({ left: rect.left, top: rect.top, width: rect.width, height: rect.height })
+          }
+        }
+        if (result.length === 0 && typeof range.getBoundingClientRect === 'function') {
+          const rect = range.getBoundingClientRect()
+          if (rect && rect.width > 0 && rect.height > 0) {
+            result.push({ left: rect.left, top: rect.top, width: rect.width, height: rect.height })
+          }
+        }
+      } catch (error) {
+        /* A hidden or detached range has no usable viewport boxes. */
+      }
+      return result
     }
 
     function getRangeRect(range) {
@@ -758,6 +802,7 @@ window.__ModuleLoader__.load({
       const [focusTick, setFocusTick] = useState(0)
       const [composeTick, setComposeTick] = useState(0)
       const [status, setStatus] = useState({ current: -1, total: 0 })
+      const [locatorRects, setLocatorRects] = useState([])
 
       const openRef = useRef(false)
       const queryRef = useRef('')
@@ -770,9 +815,49 @@ window.__ModuleLoader__.load({
       const searchTimerRef = useRef(null)
       const mutationTimerRef = useRef(null)
       const apiRef = useRef(null)
+      const locatorKeyRef = useRef('')
 
       function updateStatus(current, total) {
         setStatus((previous) => (previous.current === current && previous.total === total ? previous : { current, total }))
+      }
+
+      function clearLocator() {
+        if (locatorKeyRef.current === '') return
+        locatorKeyRef.current = ''
+        setLocatorRects([])
+      }
+
+      /** Paint the visible locator box around the current match's exact line fragments. */
+      function updateLocator(range) {
+        const raw = range ? getRangeViewportRects(range) : []
+        const next = []
+        for (let i = 0; i < raw.length; i += 1) {
+          const rect = raw[i]
+          next.push({
+            left: Math.round((rect.left - 2) * 10) / 10,
+            top: Math.round((rect.top - 1.5) * 10) / 10,
+            width: Math.round((rect.width + 4) * 10) / 10,
+            height: Math.round((rect.height + 3) * 10) / 10,
+          })
+        }
+        const key = next.map((rect) => rect.left + ',' + rect.top + ',' + rect.width + ',' + rect.height).join('|')
+        if (key === locatorKeyRef.current) return
+        locatorKeyRef.current = key
+        setLocatorRects(next)
+      }
+
+      /** Follow layout after an instant scroll or a hidden-until-found reveal. */
+      function followRange(range) {
+        const epoch = scrollEpoch
+        const tick = () => {
+          if (openRef.current && epoch === scrollEpoch) updateLocator(range)
+        }
+        tick()
+        if (typeof requestAnimationFrame === 'function') {
+          requestAnimationFrame(() => requestAnimationFrame(tick))
+        }
+        setTimeout(tick, 80)
+        setTimeout(tick, 260)
       }
 
       function searchNow(preserveCurrent, shouldScroll) {
@@ -782,6 +867,7 @@ window.__ModuleLoader__.load({
           rangesRef.current = []
           currentRef.current = -1
           clearCustomHighlights()
+          clearLocator()
           updateStatus(-1, 0)
           return
         }
@@ -795,6 +881,7 @@ window.__ModuleLoader__.load({
           rangesRef.current = []
           currentRef.current = -1
           clearCustomHighlights()
+          clearLocator()
           updateStatus(-1, 0)
           return
         }
@@ -811,7 +898,12 @@ window.__ModuleLoader__.load({
         currentRef.current = next
         publishAllHighlights(ranges, next)
         updateStatus(next, ranges.length)
-        if (next >= 0 && shouldScroll) scrollRangeIntoView(ranges[next])
+        if (next >= 0) {
+          if (shouldScroll) scrollRangeIntoView(ranges[next])
+          followRange(ranges[next])
+        } else {
+          clearLocator()
+        }
       }
 
       function step(delta) {
@@ -828,6 +920,7 @@ window.__ModuleLoader__.load({
             publishCurrentHighlight(fresh, last)
             updateStatus(last, fresh.length)
             scrollRangeIntoView(fresh[last])
+            followRange(fresh[last])
           }
           return
         }
@@ -839,6 +932,7 @@ window.__ModuleLoader__.load({
         publishCurrentHighlight(ranges, next)
         updateStatus(next, ranges.length)
         scrollRangeIntoView(ranges[next])
+        followRange(ranges[next])
       }
 
       function openFind() {
@@ -887,6 +981,7 @@ window.__ModuleLoader__.load({
         searchedQueryRef.current = ''
         composingRef.current = false
         clearCustomHighlights()
+        clearLocator()
         updateStatus(-1, 0)
 
         const active = document.activeElement
@@ -946,6 +1041,28 @@ window.__ModuleLoader__.load({
           searchTimerRef.current = null
         }
       }, [query, composeTick, open])
+
+      // Keep the locator box glued to the current match while inner scrollers or the page move.
+      useEffect(() => {
+        if (!open) return undefined
+        let frame = 0
+        const refresh = () => {
+          if (frame || typeof requestAnimationFrame !== 'function') return
+          frame = requestAnimationFrame(() => {
+            frame = 0
+            if (!openRef.current) return
+            const range = rangesRef.current[currentRef.current]
+            if (range) updateLocator(range)
+          })
+        }
+        window.addEventListener('scroll', refresh, true)
+        window.addEventListener('resize', refresh)
+        return () => {
+          if (frame && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(frame)
+          window.removeEventListener('scroll', refresh, true)
+          window.removeEventListener('resize', refresh)
+        }
+      }, [open])
 
       // One global shortcut listener: capture phase so the find bar owns Ctrl+F on normal pages.
       useEffect(() => {
@@ -1102,6 +1219,29 @@ window.__ModuleLoader__.load({
         React.Fragment,
         null,
         h('style', { key: 'style', [UI_ATTR]: 'style' }, CSS),
+        open && locatorRects.length > 0
+          ? h(
+              'div',
+              {
+                key: 'locator',
+                className: 'dsh-page-find-locator-layer',
+                [UI_ATTR]: 'locator',
+                'aria-hidden': true,
+              },
+              locatorRects.map((rect, index) =>
+                h('div', {
+                  key: index,
+                  className: 'dsh-page-find-locator',
+                  style: {
+                    left: rect.left + 'px',
+                    top: rect.top + 'px',
+                    width: rect.width + 'px',
+                    height: rect.height + 'px',
+                  },
+                }),
+              ),
+            )
+          : null,
         open
           ? h(
               'section',
@@ -1222,6 +1362,7 @@ window.__ModuleLoader__.load({
         hasHighlightSupport,
         buildDocumentIndex,
         findSearchableHiddenAncestors,
+        getRangeViewportRects,
         isRelevantMutation,
         highlightNames: { all: HIGHLIGHT_ALL, current: HIGHLIGHT_CURRENT },
         blockedTarget: BLOCKED_TARGET,
