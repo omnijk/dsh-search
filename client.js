@@ -435,6 +435,113 @@ window.__ModuleLoader__.load({
     }
 
     /**
+     * Can an interval be brought inside a clipping interval by shifting it
+     * between `minShift` and `maxShift` pixels? Shifts are derived from a
+     * scroll container's remaining range in the direction that reveals it.
+     */
+    function canShiftIntervalIntoClip(start, end, clipStart, clipEnd, minShift, maxShift) {
+      const EPSILON = 0.5
+      return start + minShift < clipEnd - EPSILON && end + maxShift > clipStart + EPSILON
+    }
+
+    /**
+     * Build a per-scan filter that drops matches which are laid out in the DOM
+     * but can never be seen: text clipped by a non-scrollable overflow box, or
+     * content sitting beyond every ancestor's scrollable range. Offscreen rows
+     * in a real scroll container remain searchable. Reuses layout lookups so
+     * one full-page scan stays linear in the number of rendered matches.
+     */
+    function createRangeReachabilityFilter(doc, view) {
+      const styleCache = new Map()
+      const boxCache = new Map()
+      const styleOf = (element) => {
+        let style = styleCache.get(element)
+        if (style === undefined) {
+          style = view.getComputedStyle(element)
+          styleCache.set(element, style)
+        }
+        return style
+      }
+      const boxOf = (element) => {
+        let box = boxCache.get(element)
+        if (box === undefined) {
+          box = element.getBoundingClientRect()
+          boxCache.set(element, box)
+        }
+        return box
+      }
+      const isScrollableOverflow = (value) => value === 'auto' || value === 'scroll' || value === 'overlay'
+      const axisReachable = (rect, startEl, axis) => {
+        const horizontal = axis === 'x'
+        let start = horizontal ? rect.left : rect.top
+        let end = horizontal ? rect.right : rect.bottom
+        let probe = startEl.parentElement
+        while (probe && probe !== doc.documentElement) {
+          const style = styleOf(probe)
+          const overflow = horizontal ? style.overflowX : style.overflowY
+          if (overflow && overflow !== 'visible') {
+            const box = boxOf(probe)
+            const clipStart = (horizontal ? box.left : box.top) + (horizontal ? probe.clientLeft : probe.clientTop)
+            const clipEnd = clipStart + (horizontal ? probe.clientWidth : probe.clientHeight)
+            const scrollable = isScrollableOverflow(overflow)
+            const maxScroll = scrollable
+              ? Math.max(0, (horizontal ? probe.scrollWidth - probe.clientWidth : probe.scrollHeight - probe.clientHeight))
+              : 0
+            let minShift = 0
+            let maxShift = 0
+            if (maxScroll > 0) {
+              const offset = horizontal ? probe.scrollLeft : probe.scrollTop
+              minShift = -(maxScroll - Math.max(0, offset))
+              maxShift = Math.max(0, offset)
+            }
+            if (!canShiftIntervalIntoClip(start, end, clipStart, clipEnd, minShift, maxShift)) return false
+            const alreadyInside = end > clipStart + 0.5 && start < clipEnd - 0.5
+            if (!alreadyInside && maxScroll > 0) {
+              // This scroll container can bring the match inside its own
+              // viewport. Outer clipping now only has to leave some of this
+              // viewport (and therefore the match) reachable.
+              start = clipStart
+              end = clipEnd
+            }
+          }
+          probe = probe.parentElement
+        }
+        const viewportSize = horizontal ? view.innerWidth : view.innerHeight
+        let minShift = 0
+        let maxShift = 0
+        const root = doc.scrollingElement
+        if (root) {
+          const maxScroll = Math.max(
+            0,
+            horizontal ? root.scrollWidth - root.clientWidth : root.scrollHeight - root.clientHeight,
+          )
+          if (maxScroll > 0) {
+            const offset = horizontal ? view.scrollX : view.scrollY
+            minShift = -(maxScroll - Math.max(0, offset))
+            maxShift = Math.max(0, offset)
+          }
+        }
+        return canShiftIntervalIntoClip(start, end, 0, viewportSize, minShift, maxShift)
+      }
+      return function isRangeReachable(range) {
+        let rects
+        try {
+          rects = Array.from(range.getClientRects())
+        } catch (error) {
+          return true
+        }
+        rects = rects.filter((rect) => rect.width > 0 && rect.height > 0)
+        // A folded hidden=until-found row may not have generated boxes yet.
+        // Keep it searchable so the existing beforematch reveal can open it.
+        if (rects.length === 0) return true
+        const start = range.startContainer
+        const startEl = start && start.nodeType === 1 ? start : start && start.parentElement
+        if (!startEl) return false
+        return rects.some((rect) => axisReachable(rect, startEl, 'x') && axisReachable(rect, startEl, 'y'))
+      }
+    }
+
+    /**
      * Keep the two highlight sets disjoint: every non-current match is yellow,
      * while the one current match is the stronger accent color. No range is
      * registered in both sets, so overlapping-highlight priority cannot blur
@@ -474,16 +581,42 @@ window.__ModuleLoader__.load({
 
     function getRangeRect(range) {
       try {
-        const rect = range.getBoundingClientRect()
-        if (rect && (rect.width > 0 || rect.height > 0)) return rect
         const rects = range.getClientRects()
         for (let i = 0; i < rects.length; i += 1) {
-          if (rects[i].width > 0 || rects[i].height > 0) return rects[i]
+          if (rects[i].width > 0 && rects[i].height > 0) return rects[i]
         }
+        const rect = range.getBoundingClientRect()
+        if (rect && (rect.width > 0 || rect.height > 0)) return rect
       } catch (error) {
         /* Ignore a range whose layout box is temporarily unavailable. */
       }
       return null
+    }
+
+    /**
+     * Hit-test the match itself instead of trusting scrollport bounds alone:
+     * DSH's sticky composer covers the lower part of the transcript viewport,
+     * so a rect can be inside the scroller and still be invisible underneath it.
+     */
+    function isRangeUnoccluded(range, startEl, doc, view) {
+      let rects
+      try {
+        rects = range.getClientRects()
+      } catch (error) {
+        return true
+      }
+      let checked = false
+      for (let i = 0; i < rects.length; i += 1) {
+        const rect = rects[i]
+        if (!(rect.width > 0 && rect.height > 0)) continue
+        const x = rect.left + rect.width / 2
+        const y = rect.top + rect.height / 2
+        if (x < 0 || y < 0 || x >= view.innerWidth || y >= view.innerHeight) continue
+        checked = true
+        const hit = doc.elementFromPoint(x, y)
+        if (hit && (hit === startEl || startEl.contains(hit) || hit.contains(startEl))) return true
+      }
+      return !checked
     }
 
     function scrollElementBy(el, dx, dy) {
@@ -597,6 +730,24 @@ window.__ModuleLoader__.load({
 
       rect = getRangeRect(range)
       if (!rect) return
+      if (!isRangeUnoccluded(range, startEl, doc, window)) {
+        // The rect is inside its scroll container but a sticky/fixed overlay
+        // (most often the composer) owns that point. Move the target to the
+        // midpoint of the outermost vertical scroller, where the transcript is
+        // unobstructed, instead of treating it as already visible.
+        for (let i = scrollers.length - 1; i >= 0; i -= 1) {
+          const scroller = scrollers[i]
+          if (!scroller.scrollY) continue
+          const el = scroller.el
+          const box = el.getBoundingClientRect()
+          const top = box.top + el.clientTop
+          const dy = rect.top + rect.height / 2 - (top + el.clientHeight / 2)
+          if (Math.abs(dy) > 0.5) scrollElementBy(el, 0, dy)
+          break
+        }
+        rect = getRangeRect(range)
+        if (!rect) return
+      }
       const vw = window.innerWidth
       const vh = window.innerHeight
       let dx = 0
@@ -805,7 +956,8 @@ window.__ModuleLoader__.load({
           updateStatus(-1, 0)
           return
         }
-        const ranges = createDomRanges(matches, document)
+        const rangeFilter = createRangeReachabilityFilter(document, document.defaultView || window)
+        const ranges = createDomRanges(matches, document).filter(rangeFilter)
         rangesRef.current = ranges
         let next = -1
         if (ranges.length > 0) {
@@ -1227,6 +1379,9 @@ window.__ModuleLoader__.load({
         createIndexBuilder,
         findInIndex,
         hasHighlightSupport,
+        canShiftIntervalIntoClip,
+        createRangeReachabilityFilter,
+        isRangeUnoccluded,
         partitionHighlights,
         publishHighlights,
         buildDocumentIndex,

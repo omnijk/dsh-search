@@ -331,3 +331,102 @@ test('publishes both disjoint highlight sets through the real browser CSS regist
   internals.publishHighlights([], -1)
   assert.equal(registry.size, 0)
 })
+
+function fakeReachabilityEnv() {
+  const docEl = {}
+  const doc = { documentElement: docEl, scrollingElement: null }
+  const view = {
+    innerWidth: 1536,
+    innerHeight: 912,
+    scrollX: 0,
+    scrollY: 0,
+    getComputedStyle(element) {
+      return element._style
+    },
+  }
+  function element(parentElement, style, box) {
+    return {
+      _style: style,
+      parentElement,
+      clientLeft: 0,
+      clientTop: 0,
+      scrollLeft: 0,
+      scrollTop: 0,
+      ...box,
+      getBoundingClientRect() {
+        return { left: box.left, top: box.top, right: box.left + box.width, bottom: box.top + box.height, width: box.width, height: box.height }
+      },
+    }
+  }
+  const range = (startEl, rects) => ({
+    startContainer: { nodeType: 3, parentElement: startEl },
+    getClientRects() {
+      return rects.map((rect) => ({ ...rect, right: rect.left + rect.width, bottom: rect.top + rect.height }))
+    },
+  })
+  return { doc, view, element, range }
+}
+
+test('reachability drops ellipsis-clipped text and keeps rows reachable in real scroll containers', () => {
+  const { doc, view, element, range } = fakeReachabilityEnv()
+  const clipped = element(doc.documentElement, { overflowX: 'hidden', overflowY: 'hidden' }, {
+    left: 430, top: 100, width: 642, height: 20, clientWidth: 642, clientHeight: 20, scrollWidth: 12000, scrollHeight: 20,
+  })
+  const clippedStart = { nodeType: 1, parentElement: clipped }
+  const filter = internals.createRangeReachabilityFilter(doc, view)
+  assert.equal(filter(range(clippedStart, [{ left: 10050, top: 102, width: 13, height: 17 }])), false)
+  assert.equal(filter(range(clippedStart, [{ left: 500, top: 102, width: 13, height: 17 }])), true)
+
+  const main = element(doc.documentElement, { overflowX: 'hidden', overflowY: 'auto' }, {
+    left: 280, top: 91, width: 882, height: 822, clientWidth: 882, clientHeight: 822, scrollWidth: 882, scrollHeight: 41722,
+  })
+  main.scrollTop = 20000
+  const mainStart = { nodeType: 1, parentElement: main }
+  assert.equal(filter(range(mainStart, [{ left: 446, top: -10000, width: 14, height: 18 }])), true)
+
+  main.scrollTop = 0
+  main.scrollHeight = 922
+  assert.equal(filter(range(mainStart, [{ left: 446, top: 5000, width: 14, height: 18 }])), false)
+})
+
+test('a horizontally scrollable block is reachable, but its hidden inactive pane is not', () => {
+  const { doc, view, element, range } = fakeReachabilityEnv()
+  const main = element(doc.documentElement, { overflowX: 'hidden', overflowY: 'hidden' }, {
+    left: 280, top: 91, width: 882, height: 822, clientWidth: 882, clientHeight: 822, scrollWidth: 882, scrollHeight: 822,
+  })
+  const pre = element(main, { overflowX: 'auto', overflowY: 'hidden' }, {
+    left: 300, top: 200, width: 713, height: 300, clientWidth: 713, clientHeight: 300, scrollWidth: 5000, scrollHeight: 300,
+  })
+  const preStart = { nodeType: 1, parentElement: pre }
+  const filter = internals.createRangeReachabilityFilter(doc, view)
+  assert.equal(filter(range(preStart, [{ left: 5000, top: 220, width: 13, height: 18 }])), true)
+
+  const inactivePane = element(main, { overflowX: 'auto', overflowY: 'hidden' }, {
+    left: 12000, top: 200, width: 713, height: 300, clientWidth: 713, clientHeight: 300, scrollWidth: 5000, scrollHeight: 300,
+  })
+  const inactiveStart = { nodeType: 1, parentElement: inactivePane }
+  assert.equal(filter(range(inactiveStart, [{ left: 12200, top: 220, width: 13, height: 18 }])), false)
+})
+
+test('hit-testing recognizes a match covered by the sticky composer as occluded', () => {
+  const view = { innerWidth: 1536, innerHeight: 912 }
+  const rect = [{ left: 745, top: 822, width: 14, height: 18.5 }]
+  const target = {
+    contains(node) {
+      return node === this
+    },
+  }
+  const overlay = {
+    contains() {
+      return false
+    },
+  }
+  const range = {
+    getClientRects() {
+      return rect
+    },
+  }
+  assert.equal(internals.isRangeUnoccluded(range, target, { elementFromPoint: () => overlay }, view), false)
+  assert.equal(internals.isRangeUnoccluded(range, target, { elementFromPoint: () => target }, view), true)
+  assert.equal(internals.isRangeUnoccluded(range, target, { elementFromPoint: () => null }, view), false)
+})
