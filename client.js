@@ -74,7 +74,9 @@ window.__ModuleLoader__.load({
       'unsupported': 'In-page highlights are not supported in this environment',
     }
 
-    const CSS = [
+    // Keep this stylesheet text under a non-`CSS` name: a local `const CSS`
+    // shadows the browser's CSS interface and silently disables CSS.highlights.
+    const STYLESHEET = [
       '.dsh-page-find {',
       '  position: fixed;',
       '  top: max(16px, var(--dsh-frame-overlay-top, 16px));',
@@ -330,19 +332,19 @@ window.__ModuleLoader__.load({
 
     function hasHighlightSupport() {
       return (
-        typeof CSS !== 'undefined' &&
-        CSS !== null &&
-        CSS.highlights !== undefined &&
-        CSS.highlights !== null &&
-        typeof Highlight === 'function'
+        typeof globalThis.CSS !== 'undefined' &&
+        globalThis.CSS !== null &&
+        globalThis.CSS.highlights !== undefined &&
+        globalThis.CSS.highlights !== null &&
+        typeof globalThis.Highlight === 'function'
       )
     }
 
     function clearCustomHighlights() {
       if (!hasHighlightSupport()) return
       try {
-        CSS.highlights.delete(HIGHLIGHT_ALL)
-        CSS.highlights.delete(HIGHLIGHT_CURRENT)
+        globalThis.CSS.highlights.delete(HIGHLIGHT_ALL)
+        globalThis.CSS.highlights.delete(HIGHLIGHT_CURRENT)
       } catch (error) {
         /* The registry may already be gone during page teardown. */
       }
@@ -453,17 +455,17 @@ window.__ModuleLoader__.load({
       if (!hasHighlightSupport()) return
       try {
         const { others: otherRanges, active } = partitionHighlights(ranges, current)
-        const others = new Highlight()
+        const others = new globalThis.Highlight()
         for (let i = 0; i < otherRanges.length; i += 1) others.add(otherRanges[i])
-        if (otherRanges.length > 0) CSS.highlights.set(HIGHLIGHT_ALL, others)
-        else CSS.highlights.delete(HIGHLIGHT_ALL)
+        if (otherRanges.length > 0) globalThis.CSS.highlights.set(HIGHLIGHT_ALL, others)
+        else globalThis.CSS.highlights.delete(HIGHLIGHT_ALL)
 
         if (active !== null) {
-          const activeHighlight = new Highlight()
+          const activeHighlight = new globalThis.Highlight()
           activeHighlight.add(active)
-          CSS.highlights.set(HIGHLIGHT_CURRENT, activeHighlight)
+          globalThis.CSS.highlights.set(HIGHLIGHT_CURRENT, activeHighlight)
         } else {
-          CSS.highlights.delete(HIGHLIGHT_CURRENT)
+          globalThis.CSS.highlights.delete(HIGHLIGHT_CURRENT)
         }
       } catch (error) {
         console.error('[dsh-search] Could not update page highlights', error)
@@ -1106,7 +1108,7 @@ window.__ModuleLoader__.load({
       return h(
         React.Fragment,
         null,
-        h('style', { key: 'style', [UI_ATTR]: 'style' }, CSS),
+        h('style', { key: 'style', [UI_ATTR]: 'style' }, STYLESHEET),
         open
           ? h(
               'section',
@@ -1226,6 +1228,7 @@ window.__ModuleLoader__.load({
         findInIndex,
         hasHighlightSupport,
         partitionHighlights,
+        publishHighlights,
         buildDocumentIndex,
         findSearchableHiddenAncestors,
         isRelevantMutation,

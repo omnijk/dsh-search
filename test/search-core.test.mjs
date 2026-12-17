@@ -5,6 +5,9 @@ import vm from 'node:vm'
 
 function loadInternals() {
   let definition = null
+  const registry = new Map()
+  class FakeHighlight extends Set {}
+  const CSSStub = { highlights: registry }
   const ReactStub = {
     createElement() {},
     useEffect() {},
@@ -20,6 +23,8 @@ function loadInternals() {
       },
     },
     navigator: { platform: 'Win32' },
+    CSS: CSSStub,
+    Highlight: FakeHighlight,
     console,
   }
   const source = readFileSync(new URL('../client.js', import.meta.url), 'utf8')
@@ -30,10 +35,10 @@ function loadInternals() {
     assert.equal(name, 'react')
     return ReactStub
   })
-  return { plugin, internals: plugin._internals }
+  return { plugin, internals: plugin._internals, registry }
 }
 
-const { plugin, internals } = loadInternals()
+const { plugin, internals, registry } = loadInternals()
 const plain = (value) => JSON.parse(JSON.stringify(value))
 
 test('client module exports the expected plugin registration and update API', () => {
@@ -302,4 +307,27 @@ test('the current match uses its own highlight set, separate from every other ma
   const none = internals.partitionHighlights(ranges, -1)
   assert.deepEqual(Array.from(none.others, (range) => range.id), ['first', 'fifth', 'last'])
   assert.equal(none.active, null)
+})
+
+test('publishes both disjoint highlight sets through the real browser CSS registry', () => {
+  assert.equal(internals.hasHighlightSupport(), true)
+  const ranges = [{ id: 'first' }, { id: 'fifth' }, { id: 'last' }]
+  registry.clear()
+
+  internals.publishHighlights(ranges, 1)
+  const all = registry.get('dsh-page-find-match')
+  const active = registry.get('dsh-page-find-current')
+  assert.ok(all, 'all non-current matches are registered under the match highlight name')
+  assert.ok(active, 'the current match is registered under its own highlight name')
+  assert.equal(all.size, 2)
+  assert.deepEqual(Array.from(all, (range) => range.id), ['first', 'last'])
+  assert.equal(active.size, 1)
+  assert.deepEqual(Array.from(active, (range) => range.id), ['fifth'])
+
+  internals.publishHighlights(ranges, -1)
+  assert.deepEqual(Array.from(registry.get('dsh-page-find-match'), (range) => range.id), ['first', 'fifth', 'last'])
+  assert.equal(registry.has('dsh-page-find-current'), false)
+
+  internals.publishHighlights([], -1)
+  assert.equal(registry.size, 0)
 })
