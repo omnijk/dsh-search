@@ -1,0 +1,232 @@
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import test from 'node:test'
+import vm from 'node:vm'
+
+function loadInternals() {
+  let definition = null
+  const ReactStub = {
+    createElement() {},
+    useEffect() {},
+    useRef() {},
+    useState() {},
+  }
+  const context = {
+    window: {
+      __ModuleLoader__: {
+        load(value) {
+          definition = value
+        },
+      },
+    },
+    navigator: { platform: 'Win32' },
+    console,
+  }
+  const source = readFileSync(new URL('../client.js', import.meta.url), 'utf8')
+  vm.runInNewContext(source, context, { filename: 'client.js' })
+  assert.ok(definition, 'client module registers itself with the module loader')
+  assert.equal(definition.id, '@local/dsh-search')
+  const plugin = definition.factory((name) => {
+    assert.equal(name, 'react')
+    return ReactStub
+  })
+  return { plugin, internals: plugin._internals }
+}
+
+const { plugin, internals } = loadInternals()
+const plain = (value) => JSON.parse(JSON.stringify(value))
+
+test('client module exports the expected plugin registration and update API', () => {
+  assert.deepEqual(Array.from(plugin.inject), ['slots', 'locale'])
+  assert.equal(typeof plugin.apply, 'function')
+  assert.equal(typeof internals.buildDocumentIndex, 'function')
+  assert.equal(typeof internals.hasHighlightSupport, 'function')
+})
+
+test('normalizeQuery trims, collapses whitespace, and ignores case', () => {
+  assert.equal(internals.normalizeQuery('  Git\n\tHub   COM  '), 'git hub com')
+  assert.equal(internals.normalizeQuery('在\u3000页面中  查找'), '在 页面中 查找')
+  assert.equal(internals.normalizeQuery(null), '')
+  assert.equal(internals.normalizeQuery('   '), '')
+})
+
+test('matches inline text across separate DOM text nodes', () => {
+  const a = { node: 'a' }
+  const b = { node: 'b' }
+  const builder = internals.createIndexBuilder()
+  builder.appendText(a, '本机连不上 Git')
+  builder.appendText(b, 'Hub.com 了')
+  const index = builder.finish()
+  assert.equal(index.text, '本机连不上 github.com 了')
+  const matches = internals.findInIndex(index, 'GITHUB.COM')
+  assert.equal(matches.length, 1)
+  assert.equal(matches[0].startUnit.node, a)
+  assert.equal(matches[0].startUnit.offset, 6)
+  assert.equal(matches[0].endUnit.node, b)
+  assert.equal(matches[0].endUnit.offset, 6)
+  assert.equal(matches[0].start, 6)
+  assert.equal(matches[0].end, 16)
+})
+
+test('block boundaries become a searchable space, not a concatenation', () => {
+  const a = { node: 'a' }
+  const b = { node: 'b' }
+  const builder = internals.createIndexBuilder()
+  builder.appendText(a, 'Alpha')
+  builder.addBoundary()
+  builder.appendText(b, 'Beta')
+  const index = builder.finish()
+  assert.equal(index.text, 'alpha beta')
+  assert.equal(internals.findInIndex(index, 'alphabeta').length, 0)
+  const matches = internals.findInIndex(index, 'alpha beta')
+  assert.equal(matches.length, 1)
+  assert.equal(matches[0].startUnit.node, a)
+  assert.equal(matches[0].startUnit.offset, 0)
+  assert.equal(matches[0].endUnit.node, b)
+  assert.equal(matches[0].endUnit.offset, 3)
+})
+
+test('collapses source whitespace and maps each match back to original offsets', () => {
+  const node = { node: 'text' }
+  const raw = 'foo   bar\n baz'
+  const builder = internals.createIndexBuilder()
+  builder.appendText(node, raw)
+  const index = builder.finish()
+  assert.equal(index.text, 'foo bar baz')
+  const first = internals.findInIndex(index, 'foo bar')[0]
+  assert.equal(raw.slice(first.startUnit.offset, first.endUnit.offset + 1), 'foo   bar')
+  const second = internals.findInIndex(index, 'bar BAZ')[0]
+  assert.equal(raw.slice(second.startUnit.offset, second.endUnit.offset + 1), 'bar\n baz')
+})
+
+test('finds non-overlapping matches and preserves UTF-16 offsets', () => {
+  const node = { node: 'text' }
+  const builder = internals.createIndexBuilder()
+  builder.appendText(node, 'aaaa 😀 GitHub github')
+  const index = builder.finish()
+  const pairs = internals.findInIndex(index, 'aa')
+  assert.equal(pairs.length, 2)
+  assert.deepEqual(Array.from(pairs, (match) => match.startUnit.offset), [0, 2])
+  const github = internals.findInIndex(index, 'github')
+  assert.equal(github.length, 2)
+  assert.deepEqual(Array.from(github, (match) => match.startUnit.offset), [8, 15])
+  assert.equal(index.text.slice(github[1].start, github[1].end), 'github')
+})
+
+test('empty or whitespace-only queries and missing text return no matches', () => {
+  const builder = internals.createIndexBuilder()
+  builder.appendText({ node: 'a' }, 'some text')
+  const index = builder.finish()
+  assert.equal(internals.findInIndex(index, '').length, 0)
+  assert.equal(internals.findInIndex(index, '   \n\t').length, 0)
+  assert.equal(internals.findInIndex(index, 'absent').length, 0)
+  assert.equal(internals.findInIndex({ text: '', units: [] }, 'x').length, 0)
+  assert.equal(internals.findInIndex(null, 'x').length, 0)
+})
+
+function fakeText(value) {
+  return { nodeType: 3, nodeValue: value, parentElement: null, nextSibling: null }
+}
+
+function fakeElement(tag, options = {}) {
+  const attrs = options.attrs || {}
+  const defaults = tag.toLowerCase() === 'span' || tag.toLowerCase() === 'strong' || tag.toLowerCase() === 'a'
+    ? 'inline'
+    : 'block'
+  const el = {
+    nodeType: 1,
+    tagName: tag.toUpperCase(),
+    ownerDocument: null,
+    parentElement: null,
+    hidden: Boolean(options.hidden),
+    _visible: options.visible !== false,
+    _attrs: attrs,
+    _style: { display: options.display || defaults, visibility: 'visible', contentVisibility: 'visible', ...(options.style || {}) },
+    hasAttribute(name) {
+      return Object.prototype.hasOwnProperty.call(this._attrs, name)
+    },
+    getAttribute(name) {
+      return this.hasAttribute(name) ? this._attrs[name] : null
+    },
+    checkVisibility() {
+      return this._visible
+    },
+  }
+  el.childNodes = options.children || []
+  el.firstChild = el.childNodes[0] || null
+  el.childNodes.forEach((child, index) => {
+    child.parentElement = el
+    child.nextSibling = el.childNodes[index + 1] || null
+  })
+  return el
+}
+
+function fakeTree() {
+  const view = {
+    getComputedStyle(el) {
+      return el._style
+    },
+  }
+  const doc = { defaultView: view }
+  function attach(el) {
+    el.ownerDocument = doc
+    for (const child of el.childNodes) {
+      child.ownerDocument = doc
+      if (child.childNodes) attach(child)
+    }
+    return el
+  }
+  return { doc, attach }
+}
+
+test('collector skips hidden, aria-hidden, find UI, form and non-rendered tags', () => {
+  const { doc, attach } = fakeTree()
+  const root = attach(
+    fakeElement('div', {
+      children: [
+        fakeElement('p', { children: [fakeText('Visible '), fakeElement('strong', { children: [fakeText('Git')] }), fakeElement('span', { children: [fakeText('Hub')] })] }),
+        fakeElement('p', { display: 'none', children: [fakeText('HiddenByStyle')] }),
+        fakeElement('p', { attrs: { 'aria-hidden': 'true' }, children: [fakeText('HiddenByAria')] }),
+        fakeElement('p', { visible: false, children: [fakeText('HiddenByCheck')] }),
+        fakeElement('div', { attrs: { 'data-dsh-page-find': 'bar' }, children: [fakeText('FindBarText')] }),
+        fakeElement('input', { children: [fakeText('InputText')] }),
+        fakeElement('script', { children: [fakeText('ScriptText')] }),
+        fakeElement('p', { children: [fakeText('After')] }),
+      ],
+    }),
+  )
+  const index = internals.buildDocumentIndex(root)
+  assert.equal(index.text, 'visible github after')
+  assert.equal(internals.findInIndex(index, 'GITHUB').length, 1)
+  assert.equal(internals.findInIndex(index, 'HiddenByStyle').length, 0)
+  assert.equal(internals.findInIndex(index, 'FindBarText').length, 0)
+  assert.equal(internals.findInIndex(index, 'ScriptText').length, 0)
+  assert.equal(doc.defaultView.getComputedStyle(root).display, 'block')
+})
+
+test('collector treats BR and block containers as boundaries but keeps inline-block contiguous', () => {
+  const { attach } = fakeTree()
+  const root = attach(
+    fakeElement('div', {
+      children: [
+        fakeElement('p', { children: [fakeText('one'), fakeElement('br'), fakeText('two')] }),
+        fakeElement('p', { children: [fakeText('three')] }),
+        fakeElement('div', { children: [fakeText('four')], display: 'inline-block' }),
+        fakeElement('span', { children: [fakeText('five')] }),
+      ],
+    }),
+  )
+  const index = internals.buildDocumentIndex(root)
+  assert.equal(index.text, 'one two three fourfive')
+  assert.equal(internals.findInIndex(index, 'one two three').length, 1)
+  assert.equal(internals.findInIndex(index, 'fourfive').length, 1)
+})
+
+test('custom highlight registry names are stable and private', () => {
+  assert.deepEqual(plain(internals.highlightNames), {
+    all: 'dsh-page-find-match',
+    current: 'dsh-page-find-current',
+  })
+  assert.match(internals.blockedTarget, /\.cm-editor/)
+  assert.match(internals.blockedTarget, /\.xterm/)
+})
